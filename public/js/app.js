@@ -137,8 +137,12 @@ window.stepQty = function (productId, delta) {
 };
 
 window.onQtyInput = function (productId, rawVal) {
-  var val = parseInt(rawVal, 10);
-  if (isNaN(val) || val < 0) val = 0;
+  var val = Number(rawVal);
+  if (!Number.isSafeInteger(val) || val < 0) {
+    document.getElementById('qty-' + productId).value = cartQuantities[productId] || 0;
+    document.getElementById('msg').textContent = 'Use whole quantities only.';
+    return;
+  }
   cartQuantities[productId] = val;
   updateCartPreview();
 };

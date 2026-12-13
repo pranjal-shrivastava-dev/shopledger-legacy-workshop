@@ -31,28 +31,13 @@ router.post('/orders', function (req, res) {
   var body = req.body || {};
   var items = [];
 
-  if (!body.items || !body.items.length) {
+  if (!Array.isArray(body.items) || !body.items.length) {
     return res.status(400).json({ error: 'Pick at least one item to place an order' });
   }
 
-  for (var i = 0; i < body.items.length; i++) {
-    var p = inventory.find(db.products, body.items[i].id);
-    if (!p) {
-      return res.status(400).json({ error: 'Unknown product ID ' + body.items[i].id });
-    }
-    var q = parseInt(body.items[i].qty, 10);
-    if (!q || q < 1) q = 1;
-
-    // Note: hsn is stored on line items; tax slab is resolved via lib/tax.js
-    items.push({
-      id: p.id,
-      sku: p.sku,
-      name: p.name,
-      hsn: p.hsn,
-      price: p.price,
-      qty: q
-    });
-  }
+  var resolved = inventory.resolveItems(db.products, body.items);
+  if (resolved.error) return res.status(400).json(resolved);
+  items = resolved.items;
 
   var stock = inventory.check(db.products, items);
   if (!stock.ok) {
@@ -69,15 +54,29 @@ router.post('/orders', function (req, res) {
   }
 
   var totals = pricing.computeTotals(items, rawCoupon);
-  var paymentMode = (body.paymentMode || 'cash').toLowerCase();
+  var status = body.status === undefined ? 'completed' : body.status;
+  if (status !== 'completed' && status !== 'pending') {
+    return res.status(400).json({ error: 'New orders must be completed or pending' });
+  }
+  var paymentMode = body.paymentMode === undefined ? 'cash' : body.paymentMode;
+  if (typeof paymentMode !== 'string' ||
+      !['cash', 'upi', 'khata'].includes(paymentMode.trim().toLowerCase())) {
+    return res.status(400).json({ error: 'Choose cash, UPI or Khata' });
+  }
+  paymentMode = paymentMode.trim().toLowerCase();
+  if (body.customer != null && typeof body.customer !== 'string') {
+    return res.status(400).json({ error: 'Invalid customer name' });
+  }
   var customerName = (body.customer || '').trim() || 'Walk-in';
-  var customerId = body.customerId ? Number(body.customerId) : null;
-
-  if (customerId) {
-    var custObj = ledger.findCustomer(db, customerId);
-    if (custObj) {
-      customerName = custObj.name;
+  var customerId = body.customerId == null ? null : body.customerId;
+  if (customerId !== null) {
+    if (typeof customerId === 'string' && /^[0-9]+$/.test(customerId)) {
+      customerId = Number(customerId);
     }
+    var customer = Number.isSafeInteger(customerId) && customerId > 0 &&
+      ledger.findCustomer(db, customerId);
+    if (!customer) return res.status(400).json({ error: 'Unknown customer account' });
+    customerName = customer.name;
   }
 
   if (paymentMode === 'khata') {
@@ -96,7 +95,7 @@ router.post('/orders', function (req, res) {
     customer: customerName,
     customerId: customerId,
     paymentMode: paymentMode,
-    status: body.status || 'completed',
+    status: status,
     items: items,
     coupon: rawCoupon,
     subtotal: totals.subtotal,
